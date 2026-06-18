@@ -56,6 +56,14 @@ func executeCallback[T any](worker *Worker, callback ArgTask[T], payload T) {
 	}
 }
 
+func executeProducer[T any](worker *Worker, producer Producer[T]) (subject T, err error) {
+	defer worker.recovery()
+	if subject, err = producer(); err != nil && worker.onError != nil {
+		worker.onError(err)
+	}
+	return
+}
+
 // Run starts the background goroutine. Safe to call multiple times; only the
 // first call has effect.
 func (worker *Worker) Run() {
@@ -166,6 +174,49 @@ func NewWorkerOnEvent[T any](ctx context.Context, callback ArgTask[T], signal <-
 			case <-worker.ctx.Done():
 				worker.finish()
 				return
+			}
+		}
+	}
+	return worker
+}
+
+func NewWorkerLoop(ctx context.Context, task Task) IWorker {
+	worker := NewWorker(ctx, nil, nil)
+	worker.runner = func() {
+		defer worker.recovery()
+
+		for {
+			select {
+			case <-worker.ctx.Done():
+				worker.finish()
+				return
+			default:
+				executeTask(worker, task)
+			}
+		}
+	}
+	return worker
+}
+
+func NewWorkerContextTrigger(ctx context.Context, producer Producer[context.Context], initial context.Context) IWorker {
+	worker := NewWorker(ctx, nil, nil)
+	worker.runner = func() {
+		defer worker.recovery()
+
+		current := initial
+		for {
+			select {
+			case <-worker.ctx.Done():
+				worker.finish()
+				return
+			case <-current.Done():
+				if next, err := executeProducer(worker, producer); err == nil {
+					current = next
+				} else {
+					worker.finish()
+					return
+				}
+
 			}
 		}
 	}

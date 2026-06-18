@@ -24,6 +24,28 @@ go get github.com/0x626f/gota
 
 ## Packages
 
+### `gota` — generic slice and map helpers
+
+The root package contains small generic helpers for common slice and map
+operations.
+
+```go
+items := gota.AsArray("a", "b", "c") // []string{"a", "b", "c"}
+
+keys := gota.Keys(map[string]int{"a": 1, "b": 2})     // map order
+values := gota.Values(map[string]int{"a": 1, "b": 2}) // map order
+
+labels := gota.Transform([]int{1, 2, 3}, func(n int) string {
+    return fmt.Sprintf("item-%d", n)
+})
+
+even := gota.Filter([]int{1, 2, 3, 4}, func(n int) bool {
+    return n%2 == 0
+})
+```
+
+---
+
 ### `bitflag` — bit-packed boolean flags
 
 ```go
@@ -117,7 +139,8 @@ source <- otherMsg
 
 Workers are created with a `New*` constructor and started with `.Run()`.
 `.Run()` is idempotent — calling it more than once has no effect. Tasks use
-`func() error`; errors and panics are forwarded to optional handlers.
+`func() error`. Event workers use `func(T) error`, and producer-based workers
+use `func() (T, error)`. Errors and panics are forwarded to optional handlers.
 
 ```go
 ctx, cancel := context.WithCancel(context.Background())
@@ -143,6 +166,20 @@ w = workers.NewWorkerOnEvent(ctx, func(j Job) error {
     return process(j)
 }, jobs)
 w.Run()
+
+// Run a task continuously until the worker context is cancelled.
+w = workers.NewWorkerLoop(ctx, func() error {
+    return pollQueue()
+})
+w.Run()
+
+// Run a producer whenever the current trigger context is cancelled.
+initialTrigger, cancelInitialTrigger := context.WithCancel(context.Background())
+w = workers.NewWorkerContextTrigger(ctx, func() (context.Context, error) {
+    return nextTriggerContext()
+}, initialTrigger)
+w.Run()
+cancelInitialTrigger()
 
 // Run a fixed worker pool. By default it starts runtime.NumCPU()-1 workers.
 pool := workers.NewPool(ctx, workers.PoolParams[Job]{
