@@ -1,7 +1,7 @@
 // Package event provides primitives for event-driven programming: a type-safe
-// Router that dispatches events to registered handlers (with optional async
-// dispatch and error handling), and a generic Stream that broadcasts values
-// from a single source channel to multiple concurrent listeners.
+// Bus that dispatches events to registered handlers through a worker pool, and
+// a generic Stream that broadcasts values from a single source channel to
+// multiple concurrent listeners.
 package event
 
 // ID is the unique identifier for an event type.
@@ -11,14 +11,18 @@ type ID = string
 type Event interface {
 	// Id returns the event's type identifier, used to route it to the correct handler.
 	Id() ID
-	// Data returns the event payload.
-	Data() any
+	// Payload returns the event payload.
+	Payload() any
 }
 
-// Handler is a function that processes an event's payload.
+// Handler is a function that processes an event.
 // It returns an error if processing fails.
-type Handler func(any) error
+type Handler func(Event) error
+
+// Hook is a function called before or after an event handler.
+// It returns an error if hook processing fails.
+type Hook func(Event) error
 
 // ErrorHandler is a function called when an error occurs during event routing
-// or handler execution. It receives the original event and the error.
-type ErrorHandler func(Event, error)
+// or handler execution.
+type ErrorHandler func(ExecutionError)

@@ -96,23 +96,43 @@ env.SetEnv("APP_HOST", "example.com")
 
 ### `event` — event routing and broadcast streams
 
-**Router** — dispatches events to registered handlers by ID.
+**Bus** — dispatches events to registered handlers by ID through a worker pool.
 
 ```go
-router := event.NewRouter(event.RouterParams{
-    Async: true,
-    OnErr: func(e event.Event, err error) {
-        log.Printf("event %s: %v", e.Id(), err)
+type UserCreatedEvent struct {
+    User *User
+}
+
+func (e UserCreatedEvent) Id() event.ID  { return "user.created" }
+func (e UserCreatedEvent) Payload() any  { return e.User }
+
+bus := event.NewBus(event.BusParams{
+    Workers: 4,
+    QueueSize: 128,
+    SendTimeout: 100 * time.Millisecond,
+    OnErr: func(err event.ExecutionError) {
+        log.Printf("event %s failed during %s: %v", err.Event.Id(), err.Cause, err.Root)
     },
 })
+defer func() {
+    bus.Close()
+    bus.Wait()
+}()
 
-router.OnEvent("user.created", func(data any) error {
-    user := data.(*User)
+if err := bus.Listen(func(e event.Event) error {
+    user := e.Payload().(*User)
     return sendWelcomeEmail(user)
-})
+}, "user.created"); err != nil {
+    log.Fatal(err)
+}
 
-router.Route(myEvent)
+if err := bus.Send(UserCreatedEvent{User: user}); err != nil {
+    log.Fatal(err)
+}
 ```
+
+Events are processed by the worker pool; with `Workers > 1`, ordering is not
+guaranteed.
 
 **Stream** — broadcasts values to many listeners from either a bound source channel
 or direct writes.
