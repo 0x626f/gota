@@ -1,13 +1,13 @@
-// Package json wraps encoding/json and marshals values with two-space
+// Package json wraps Sonic JSON and marshals values with two-space
 // indentation for human-readable output.
 package json
 
-import "encoding/json"
+import "github.com/bytedance/sonic"
 
 func Marshall(v interface{}) ([]byte, error) {
-	return json.MarshalIndent(v, "", "  ")
+	return sonic.MarshalIndent(v, "", "  ")
 }
 
 func Unmarshal(data []byte, v any) error {
-	return json.Unmarshal(data, v)
+	return sonic.Unmarshal(data, v)
 }
