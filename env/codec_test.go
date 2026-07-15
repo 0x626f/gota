@@ -23,6 +23,16 @@ func (e *errTextUnmarshaler) UnmarshalText(_ []byte) error {
 	return errors.New("unmarshal failed")
 }
 
+func mustNotPanic(t *testing.T, fn func()) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("unexpected panic: %v", recovered)
+		}
+	}()
+	fn()
+}
+
 func TestMarshall_Map(t *testing.T) {
 	got, err := Marshall(map[string]any{
 		"NAME":    "api",
@@ -51,6 +61,18 @@ func TestMarshall_Map(t *testing.T) {
 	}
 }
 
+func TestMarshall_MapNilInterfaceValueDoesNotPanic(t *testing.T) {
+	mustNotPanic(t, func() {
+		got, err := Marshall(map[string]any{"EMPTY": nil})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(got) != "EMPTY=\n" {
+			t.Fatalf("unexpected output: %q", string(got))
+		}
+	})
+}
+
 func TestMarshall_Struct(t *testing.T) {
 	type config struct {
 		Name string `env:"NAME"`
@@ -72,6 +94,22 @@ func TestMarshall_Struct(t *testing.T) {
 	}
 }
 
+func TestMarshall_StructNilPointerFieldDoesNotPanic(t *testing.T) {
+	type config struct {
+		Name *string `env:"NAME"`
+	}
+
+	mustNotPanic(t, func() {
+		got, err := Marshall(config{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(got) != "NAME=\n" {
+			t.Fatalf("unexpected output: %q", string(got))
+		}
+	})
+}
+
 func TestUnmarshal_DataIntoMap(t *testing.T) {
 	var got map[string]any
 	err := Unmarshal([]byte("NAME=api\nPORT=8080\nQUOTED=\"hello world\"\n"), &got)
@@ -80,6 +118,19 @@ func TestUnmarshal_DataIntoMap(t *testing.T) {
 	}
 
 	if got["NAME"] != "api" || got["PORT"] != "8080" || got["QUOTED"] != "hello world" {
+		t.Fatalf("unexpected map: %#v", got)
+	}
+}
+
+func TestUnmarshal_DataMalformedLinesDoNotPanic(t *testing.T) {
+	var got map[string]any
+	mustNotPanic(t, func() {
+		err := Unmarshal([]byte("NO_SEPARATOR\n=missing-key\nexport NAME=api\n"), &got)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	if got["NAME"] != "api" || len(got) != 1 {
 		t.Fatalf("unexpected map: %#v", got)
 	}
 }
@@ -99,6 +150,84 @@ func TestUnmarshal_DataIntoStruct(t *testing.T) {
 
 	if cfg.Name != "api" || cfg.Port != 8080 || !cfg.Debug {
 		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestUnmarshal_DataNilTargetDoesNotPanic(t *testing.T) {
+	mustNotPanic(t, func() {
+		err := Unmarshal([]byte("NAME=api\n"), nil)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	})
+}
+
+func TestUnmarshal_DataNonPointerTargetDoesNotPanic(t *testing.T) {
+	type config struct {
+		Name string `env:"NAME"`
+	}
+
+	mustNotPanic(t, func() {
+		err := Unmarshal([]byte("NAME=api\n"), config{})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	})
+}
+
+func TestUnmarshal_NilTargetDoesNotPanic(t *testing.T) {
+	mustNotPanic(t, func() {
+		err := Unmarshal(nil)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	})
+}
+
+func TestUnmarshal_NonPointerTargetDoesNotPanic(t *testing.T) {
+	type config struct {
+		Name string `env:"NAME"`
+	}
+
+	mustNotPanic(t, func() {
+		err := Unmarshal(config{})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	})
+}
+
+func TestUnmarshal_PointerScalarFieldDoesNotPanic(t *testing.T) {
+	type config struct {
+		Port *int `env:"PORT"`
+	}
+
+	mustNotPanic(t, func() {
+		var cfg config
+		err := Unmarshal([]byte("PORT=8080\n"), &cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Port == nil || *cfg.Port != 8080 {
+			t.Fatalf("expected pointer field to be populated, got %+v", cfg)
+		}
+	})
+}
+
+func TestUnmarshal_DataBlankValueUsesDefault(t *testing.T) {
+	type config struct {
+		Name string `env:"NAME" default:"api"`
+		Port int    `env:"PORT" default:"8080"`
+	}
+
+	var cfg config
+	err := Unmarshal([]byte("NAME=\nPORT=\n"), &cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Name != "api" || cfg.Port != 8080 {
+		t.Fatalf("expected defaults for blank values, got %+v", cfg)
 	}
 }
 
@@ -311,6 +440,65 @@ func TestUnmarshal_IntSlice(t *testing.T) {
 	}
 }
 
+func TestUnmarshal_BlankStringSlice(t *testing.T) {
+	type config struct {
+		Tags []string `env:"TAGS"`
+	}
+
+	t.Setenv("TAGS", "")
+
+	var cfg config
+	if err := Unmarshal(&cfg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Tags == nil {
+		t.Fatal("expected empty slice, got nil")
+	}
+	if len(cfg.Tags) != 0 {
+		t.Fatalf("expected empty slice, got %#v", cfg.Tags)
+	}
+}
+
+func TestUnmarshal_BlankIntSlice(t *testing.T) {
+	type config struct {
+		Ports []int `env:"PORTS"`
+	}
+
+	t.Setenv("PORTS", "")
+
+	var cfg config
+	if err := Unmarshal(&cfg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Ports == nil {
+		t.Fatal("expected empty slice, got nil")
+	}
+	if len(cfg.Ports) != 0 {
+		t.Fatalf("expected empty slice, got %#v", cfg.Ports)
+	}
+}
+
+func TestUnmarshal_DataBlankSlice(t *testing.T) {
+	type config struct {
+		Tags  []string `env:"TAGS"`
+		Ports []int    `env:"PORTS"`
+	}
+
+	var cfg config
+	if err := Unmarshal([]byte("TAGS=\nPORTS=\n"), &cfg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Tags == nil || len(cfg.Tags) != 0 {
+		t.Fatalf("expected empty string slice, got %#v", cfg.Tags)
+	}
+	if cfg.Ports == nil || len(cfg.Ports) != 0 {
+		t.Fatalf("expected empty int slice, got %#v", cfg.Ports)
+	}
+}
+
 func TestUnmarshal_SkipsFieldsWithoutTag(t *testing.T) {
 	type config struct {
 		Name     string `env:"NAME"`
@@ -479,6 +667,89 @@ func TestUnmarshal_DefaultString(t *testing.T) {
 
 	if cfg.Host != "localhost" {
 		t.Errorf("Host: got %q, want %q", cfg.Host, "localhost")
+	}
+}
+
+func TestUnmarshal_BlankEnvUsesDefault(t *testing.T) {
+	type config struct {
+		Host string `env:"HOST_BLANK_XYZ" default:"localhost"`
+		Port int    `env:"PORT_BLANK_XYZ" default:"8080"`
+	}
+
+	t.Setenv("HOST_BLANK_XYZ", "")
+	t.Setenv("PORT_BLANK_XYZ", "")
+
+	var cfg config
+	if err := Unmarshal(&cfg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Host != "localhost" || cfg.Port != 8080 {
+		t.Fatalf("expected defaults for blank environment values, got %+v", cfg)
+	}
+}
+
+func TestUnmarshal_RequiredMissingReturnsAllProperties(t *testing.T) {
+	type config struct {
+		Host  string `env:"HOST_REQUIRED_XYZ" required:"true"`
+		Port  int    `env:"PORT_REQUIRED_XYZ" required:"true"`
+		Debug bool   `env:"DEBUG_OPTIONAL_XYZ" required:"false"`
+	}
+
+	var cfg config
+	err := Unmarshal(&cfg)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "HOST_REQUIRED_XYZ") || !strings.Contains(message, "PORT_REQUIRED_XYZ") {
+		t.Fatalf("expected all missing required properties, got %v", err)
+	}
+	if strings.Contains(message, "DEBUG_OPTIONAL_XYZ") {
+		t.Fatalf("did not expect optional property in error, got %v", err)
+	}
+}
+
+func TestUnmarshal_RequiredBlankReturnsErrorAndUsesDefault(t *testing.T) {
+	type config struct {
+		Host string `env:"HOST_REQUIRED_BLANK_XYZ" default:"localhost" required:"true"`
+	}
+
+	t.Setenv("HOST_REQUIRED_BLANK_XYZ", "")
+
+	var cfg config
+	err := Unmarshal(&cfg)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "HOST_REQUIRED_BLANK_XYZ") {
+		t.Fatalf("expected required property in error, got %v", err)
+	}
+	if cfg.Host != "localhost" {
+		t.Fatalf("expected default to be applied, got %+v", cfg)
+	}
+}
+
+func TestUnmarshal_DataRequiredMissingReturnsAllProperties(t *testing.T) {
+	type config struct {
+		Host string `env:"HOST" required:"true"`
+		Port int    `env:"PORT" required:"true"`
+		Name string `env:"NAME" required:"true"`
+	}
+
+	var cfg config
+	err := Unmarshal([]byte("NAME=api\nPORT=\n"), &cfg)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "HOST") || !strings.Contains(message, "PORT") {
+		t.Fatalf("expected missing and blank required properties, got %v", err)
+	}
+	if strings.Contains(message, "NAME") {
+		t.Fatalf("did not expect present required property in error, got %v", err)
 	}
 }
 

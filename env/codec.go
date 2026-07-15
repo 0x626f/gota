@@ -32,6 +32,7 @@ const (
 	internalTag             = "env"
 	internalTagDefaultValue = "default"
 	internalTagExclude      = "-"
+	internalTagRequired     = "required"
 )
 
 // Marshall encodes maps and structs into dotenv KEY=value data.
@@ -79,6 +80,13 @@ func Unmarshal(args ...any) error {
 }
 
 func deserializeValue(ref reflect.Value, value string) error {
+	if ref.Kind() == reflect.Pointer {
+		if ref.IsNil() {
+			ref.Set(reflect.New(ref.Type().Elem()))
+		}
+		return deserializeValue(ref.Elem(), value)
+	}
+
 	refType := ref.Type()
 	if refType == reflect.TypeFor[time.Duration]() {
 		dur, err := time.ParseDuration(value)
@@ -186,6 +194,10 @@ func deserializeValue(ref reflect.Value, value string) error {
 			ref.SetZero()
 			return fmt.Errorf("unsupported type: dimensional array")
 		}
+		if value == "" {
+			ref.Set(reflect.MakeSlice(ref.Type(), 0, 0))
+			return nil
+		}
 
 		values := strings.Split(value, ",")
 
@@ -205,13 +217,18 @@ func deserializeValue(ref reflect.Value, value string) error {
 }
 
 func deserializeStruct(ref reflect.Value, lookup func(string) (string, bool)) (err error) {
-	if ref.Kind() == reflect.Pointer {
-		ref = ref.Elem()
+	if !ref.IsValid() {
+		return fmt.Errorf("failed to deserialize struct: provided invalid value")
 	}
+	if ref.Kind() != reflect.Pointer || ref.IsNil() {
+		return fmt.Errorf("failed to deserialize struct: target must be non-nil pointer to struct")
+	}
+	ref = ref.Elem()
 	if ref.Kind() != reflect.Struct {
 		return fmt.Errorf("failed to deserialize struct: provided %s", ref.Kind())
 	}
 
+	var missingRequired []string
 	refType := ref.Type()
 	for index := 0; index < ref.NumField(); index++ {
 		field := refType.Field(index)
@@ -230,25 +247,36 @@ func deserializeStruct(ref reflect.Value, lookup func(string) (string, bool)) (e
 
 		isTextUnmarshaler := fieldRef.Addr().Type().Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
 		if fieldRef.Kind() == reflect.Struct && !isTextUnmarshaler {
-			err = errors.Join(err, deserializeStruct(fieldRef, lookup))
+			err = errors.Join(err, deserializeStruct(fieldRef.Addr(), lookup))
 		} else if fieldRef.Kind() == reflect.Pointer && fieldRef.Type().Elem().Kind() == reflect.Struct && !fieldRef.Type().Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
 			fieldRef.Set(reflect.New(fieldRef.Type().Elem()))
-			err = errors.Join(err, deserializeStruct(fieldRef.Elem(), lookup))
+			err = errors.Join(err, deserializeStruct(fieldRef, lookup))
 		} else {
 			value, exists := lookup(tag)
+			defaultValue := field.Tag.Get(internalTagDefaultValue)
+			required := isRequired(field)
 
-			if exists {
+			if required && tag != "" && (!exists || value == "") {
+				missingRequired = append(missingRequired, tag)
+			}
+
+			if defaultValue != "" && (!exists || value == "") {
+				err = errors.Join(err, deserializeValue(fieldRef, defaultValue))
+			} else if exists {
 				err = errors.Join(err, deserializeValue(fieldRef, value))
-			} else {
-				defaultValue := field.Tag.Get(internalTagDefaultValue)
-				if defaultValue != "" {
-					err = errors.Join(err, deserializeValue(fieldRef, defaultValue))
-				}
 			}
 
 		}
 	}
+	if len(missingRequired) > 0 {
+		err = errors.Join(err, fmt.Errorf("missing required env properties: %s", strings.Join(missingRequired, ", ")))
+	}
 	return
+}
+
+func isRequired(field reflect.StructField) bool {
+	required, err := strconv.ParseBool(field.Tag.Get(internalTagRequired))
+	return err == nil && required
 }
 
 func unmarshalParsed(values map[string]string, v any) error {

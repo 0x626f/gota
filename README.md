@@ -67,13 +67,15 @@ perms.Delete(Write)
 ### `env` — populate structs from environment variables
 
 Fields are mapped with the `env` struct tag. Use `default` to supply a
-fallback value when the variable is absent. Nested structs are walked
-recursively. Slices are populated from comma-separated values. Types
-implementing `encoding.TextUnmarshaler` are handled automatically.
+fallback value when the variable is absent or blank. Use `required:"true"` to
+return an error when a variable is absent or blank; missing required variables
+are accumulated in one error. Nested structs are walked recursively. Slices are
+populated from comma-separated values. Types implementing
+`encoding.TextUnmarshaler` are handled automatically.
 
 ```go
 type Config struct {
-    Host    string        `env:"APP_HOST"    default:"localhost"`
+    Host    string        `env:"APP_HOST"    default:"localhost" required:"true"`
     Port    int           `env:"APP_PORT"    default:"8080"`
     Timeout time.Duration `env:"APP_TIMEOUT" default:"30s"`
     Tags    []string      `env:"APP_TAGS"`
