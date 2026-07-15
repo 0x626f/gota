@@ -15,11 +15,14 @@
 package env
 
 import (
+	"bufio"
+	"bytes"
 	"encoding"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,8 +34,48 @@ const (
 	internalTagExclude      = "-"
 )
 
-func Unmarshal(v any) error {
-	return deserializeStruct(reflect.ValueOf(v))
+// Marshall encodes maps and structs into dotenv KEY=value data.
+func Marshall(v any) ([]byte, error) {
+	values, err := marshalValues(v)
+	if err != nil {
+		return nil, err
+	}
+
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var out strings.Builder
+	for _, key := range keys {
+		out.WriteString(key)
+		out.WriteByte('=')
+		out.WriteString(values[key])
+		out.WriteByte('\n')
+	}
+	return []byte(out.String()), nil
+}
+
+// Unmarshal supports both Unmarshal(&cfg), which reads process environment
+// variables, and Unmarshal(data, &cfg), which reads dotenv KEY=value data.
+func Unmarshal(args ...any) error {
+	switch len(args) {
+	case 1:
+		return deserializeStruct(reflect.ValueOf(args[0]), os.LookupEnv)
+	case 2:
+		data, ok := args[0].([]byte)
+		if !ok {
+			return fmt.Errorf("failed to unmarshal env: expected []byte, got %T", args[0])
+		}
+		values, err := parse(data)
+		if err != nil {
+			return err
+		}
+		return unmarshalParsed(values, args[1])
+	default:
+		return fmt.Errorf("failed to unmarshal env: expected 1 or 2 arguments, got %d", len(args))
+	}
 }
 
 func deserializeValue(ref reflect.Value, value string) error {
@@ -161,7 +204,7 @@ func deserializeValue(ref reflect.Value, value string) error {
 	return aggError
 }
 
-func deserializeStruct(ref reflect.Value) (err error) {
+func deserializeStruct(ref reflect.Value, lookup func(string) (string, bool)) (err error) {
 	if ref.Kind() == reflect.Pointer {
 		ref = ref.Elem()
 	}
@@ -187,12 +230,12 @@ func deserializeStruct(ref reflect.Value) (err error) {
 
 		isTextUnmarshaler := fieldRef.Addr().Type().Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
 		if fieldRef.Kind() == reflect.Struct && !isTextUnmarshaler {
-			err = errors.Join(err, deserializeStruct(fieldRef))
+			err = errors.Join(err, deserializeStruct(fieldRef, lookup))
 		} else if fieldRef.Kind() == reflect.Pointer && fieldRef.Type().Elem().Kind() == reflect.Struct && !fieldRef.Type().Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
 			fieldRef.Set(reflect.New(fieldRef.Type().Elem()))
-			err = errors.Join(err, deserializeStruct(fieldRef.Elem()))
+			err = errors.Join(err, deserializeStruct(fieldRef.Elem(), lookup))
 		} else {
-			value, exists := os.LookupEnv(tag)
+			value, exists := lookup(tag)
 
 			if exists {
 				err = errors.Join(err, deserializeValue(fieldRef, value))
@@ -206,4 +249,190 @@ func deserializeStruct(ref reflect.Value) (err error) {
 		}
 	}
 	return
+}
+
+func unmarshalParsed(values map[string]string, v any) error {
+	ref := reflect.ValueOf(v)
+	if ref.Kind() != reflect.Pointer || ref.IsNil() {
+		return fmt.Errorf("failed to unmarshal env: target must be non-nil pointer")
+	}
+
+	elem := ref.Elem()
+	switch elem.Kind() {
+	case reflect.Interface:
+		payload := make(map[string]any, len(values))
+		for key, value := range values {
+			payload[key] = value
+		}
+		elem.Set(reflect.ValueOf(payload))
+		return nil
+	case reflect.Map:
+		return unmarshalMap(elem, values)
+	default:
+		return deserializeStruct(ref, func(key string) (string, bool) {
+			value, ok := values[key]
+			return value, ok
+		})
+	}
+}
+
+func unmarshalMap(ref reflect.Value, values map[string]string) error {
+	if ref.Type().Key().Kind() != reflect.String {
+		return fmt.Errorf("failed to unmarshal env: map key must be string")
+	}
+	if ref.IsNil() {
+		ref.Set(reflect.MakeMap(ref.Type()))
+	}
+
+	elemType := ref.Type().Elem()
+	for key, value := range values {
+		mapValue := reflect.New(elemType).Elem()
+		if elemType.Kind() == reflect.Interface {
+			mapValue.Set(reflect.ValueOf(value))
+		} else if err := deserializeValue(mapValue, value); err != nil {
+			return err
+		}
+		ref.SetMapIndex(reflect.ValueOf(key), mapValue)
+	}
+	return nil
+}
+
+func parse(data []byte) (map[string]string, error) {
+	values := map[string]string{}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		separator := strings.Index(line, "=")
+		if separator == -1 {
+			continue
+		}
+
+		key := strings.TrimSpace(line[:separator])
+		value := strings.TrimSpace(line[separator+1:])
+		if key == "" {
+			continue
+		}
+		values[key] = unquote(value)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func unquote(value string) string {
+	if len(value) < 2 {
+		return value
+	}
+	if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+		unquoted, err := strconv.Unquote(value)
+		if err == nil {
+			return unquoted
+		}
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+func marshalValues(v any) (map[string]string, error) {
+	if v == nil {
+		return map[string]string{}, nil
+	}
+	return marshalReflectValue(reflect.ValueOf(v))
+}
+
+func marshalReflectValue(ref reflect.Value) (map[string]string, error) {
+	for ref.Kind() == reflect.Pointer || ref.Kind() == reflect.Interface {
+		if ref.IsNil() {
+			return map[string]string{}, nil
+		}
+		ref = ref.Elem()
+	}
+
+	switch ref.Kind() {
+	case reflect.Map:
+		if ref.Type().Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("failed to marshal env: map key must be string")
+		}
+		values := make(map[string]string, ref.Len())
+		iter := ref.MapRange()
+		for iter.Next() {
+			values[iter.Key().String()] = encodeValue(iter.Value())
+		}
+		return values, nil
+	case reflect.Struct:
+		values := map[string]string{}
+		return values, marshalStruct(ref, values)
+	default:
+		return nil, fmt.Errorf("failed to marshal env: unsupported type %s", ref.Kind())
+	}
+}
+
+func marshalStruct(ref reflect.Value, values map[string]string) error {
+	refType := ref.Type()
+	for index := 0; index < ref.NumField(); index++ {
+		field := refType.Field(index)
+		tag := field.Tag.Get(internalTag)
+		if tag == internalTagExclude {
+			continue
+		}
+
+		fieldRef := ref.Field(index)
+		if !fieldRef.CanInterface() {
+			continue
+		}
+
+		for fieldRef.Kind() == reflect.Pointer {
+			if fieldRef.IsNil() {
+				break
+			}
+			fieldRef = fieldRef.Elem()
+		}
+
+		isTextMarshaler := fieldRef.CanInterface() && reflect.TypeOf(fieldRef.Interface()).Implements(reflect.TypeFor[encoding.TextMarshaler]())
+		if tag == "" && fieldRef.Kind() == reflect.Struct && !isTextMarshaler && fieldRef.Type() != reflect.TypeFor[time.Duration]() {
+			if err := marshalStruct(fieldRef, values); err != nil {
+				return err
+			}
+			continue
+		}
+		if tag == "" {
+			continue
+		}
+		values[tag] = encodeValue(fieldRef)
+	}
+	return nil
+}
+
+func encodeValue(ref reflect.Value) string {
+	for ref.Kind() == reflect.Pointer || ref.Kind() == reflect.Interface {
+		if ref.IsNil() {
+			return ""
+		}
+		ref = ref.Elem()
+	}
+
+	if ref.CanInterface() {
+		if marshaler, ok := ref.Interface().(encoding.TextMarshaler); ok {
+			data, err := marshaler.MarshalText()
+			if err == nil {
+				return string(data)
+			}
+		}
+	}
+
+	switch ref.Kind() {
+	case reflect.Slice, reflect.Array:
+		items := make([]string, 0, ref.Len())
+		for index := 0; index < ref.Len(); index++ {
+			items = append(items, encodeValue(ref.Index(index)))
+		}
+		return strings.Join(items, ",")
+	default:
+		return fmt.Sprint(ref.Interface())
+	}
 }

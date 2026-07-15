@@ -83,6 +83,9 @@ var cfg Config
 if err := env.Unmarshal(&cfg); err != nil {
     log.Fatal(err)
 }
+
+data, err := env.Marshall(map[string]any{"APP_HOST": "localhost", "APP_PORT": 8080})
+err = env.Unmarshal([]byte("APP_HOST=localhost\nAPP_PORT=8080\n"), &cfg)
 ```
 
 Helper functions:
@@ -598,10 +601,11 @@ B/op shown as `AM / BM / CSR` when values differ across implementations.
 
 ---
 
-### `json` / `yaml` / `toml` — codec helpers
+### `json` / `yaml` / `toml` / `env` — codec helpers
 
 Thin wrappers that expose a consistent `Marshall` / `Unmarshal` pair across
 formats. `json.Marshall` uses two-space indentation for human-readable output.
+The `env` codec reads and writes dotenv-style `KEY=value` data.
 
 ```go
 data, err := json.Marshall(v)
@@ -612,4 +616,67 @@ err = yaml.Unmarshal(data, &v)
 
 data, err = toml.Marshall(v)
 err = toml.Unmarshal(data, &v)
+
+data, err = env.Marshall(v)
+err = env.Unmarshal(data, &v)
+```
+
+### `transformer` — format conversion and mapping
+
+Decode JSON, YAML, TOML, or dotenv data into generic Go data, apply transformations, and
+encode to JSON, YAML, TOML, or dotenv. Transformations operate on the decoded top-level
+object as `transformer.Payload`. Conditions return an error to stop the
+transformation; `nil` means the value is valid.
+
+```go
+import (
+    "errors"
+    "strings"
+
+    "github.com/0x626f/gota/transformer"
+)
+
+func ExampleTransformer() ([]byte, error) {
+    input := []byte(`
+name: Alice
+email: alice@example.com
+phone: "+1 (415) 555-2671"
+wallet: "0x0000000000000000000000000000000000000000"
+host: "192.168.1.10"
+debug: true
+`)
+
+    requirePublicHost := func(value any) error {
+        payload := value.(transformer.Payload)
+
+        host, _ := payload.Get("host")
+        if err := transformer.Validate(host, transformer.IsIPv4()); err != nil {
+            return err
+        }
+        if host == "127.0.0.1" {
+            return errors.New("loopback hosts are not allowed")
+        }
+        return nil
+    }
+
+    tr := transformer.New(
+        transformer.Rename("name", "user_name", transformer.IsString()),
+        transformer.Rename("email", "contact_email", transformer.IsEmail()),
+        transformer.Rename("phone", "contact_phone", transformer.IsPhoneNumber()),
+        transformer.Rename("wallet", "eth_address", transformer.IsEthAddress()),
+
+        transformer.Set("status", "active", transformer.IsString()),
+        transformer.Set("retry_count", 3, transformer.IsNumber()),
+
+        transformer.Map(func(payload transformer.Payload) error {
+            email, _ := payload.Get("contact_email")
+            payload.Set("email_domain", strings.Split(email.(string), "@")[1])
+            return nil
+        }, transformer.Regex(`"status"\s*:\s*"active"`, "active status"), requirePublicHost),
+
+        transformer.Delete([]string{"debug"}),
+    )
+
+    return tr.Transform(input, transformer.FormatYAML, transformer.FormatJSON)
+}
 ```

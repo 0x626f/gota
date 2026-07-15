@@ -2,6 +2,7 @@ package env
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,6 +21,85 @@ type errTextUnmarshaler struct{}
 
 func (e *errTextUnmarshaler) UnmarshalText(_ []byte) error {
 	return errors.New("unmarshal failed")
+}
+
+func TestMarshall_Map(t *testing.T) {
+	got, err := Marshall(map[string]any{
+		"NAME":    "api",
+		"PORT":    8080,
+		"DEBUG":   true,
+		"TAGS":    []string{"http", "public"},
+		"EMPTY":   nil,
+		"TIMEOUT": 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	out := string(got)
+	for _, want := range []string{
+		"DEBUG=true\n",
+		"EMPTY=\n",
+		"NAME=api\n",
+		"PORT=8080\n",
+		"TAGS=http,public\n",
+		"TIMEOUT=5s\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in output, got %q", want, out)
+		}
+	}
+}
+
+func TestMarshall_Struct(t *testing.T) {
+	type config struct {
+		Name string `env:"NAME"`
+		Port int    `env:"PORT"`
+		Skip string `env:"-"`
+	}
+
+	got, err := Marshall(config{Name: "api", Port: 8080, Skip: "hidden"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	out := string(got)
+	if !strings.Contains(out, "NAME=api\n") || !strings.Contains(out, "PORT=8080\n") {
+		t.Fatalf("expected struct fields in output, got %q", out)
+	}
+	if strings.Contains(out, "hidden") {
+		t.Fatalf("expected skipped field to be omitted, got %q", out)
+	}
+}
+
+func TestUnmarshal_DataIntoMap(t *testing.T) {
+	var got map[string]any
+	err := Unmarshal([]byte("NAME=api\nPORT=8080\nQUOTED=\"hello world\"\n"), &got)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got["NAME"] != "api" || got["PORT"] != "8080" || got["QUOTED"] != "hello world" {
+		t.Fatalf("unexpected map: %#v", got)
+	}
+}
+
+func TestUnmarshal_DataIntoStruct(t *testing.T) {
+	type config struct {
+		Name  string `env:"NAME"`
+		Port  int    `env:"PORT"`
+		Debug bool   `env:"DEBUG"`
+	}
+
+	var cfg config
+	err := Unmarshal([]byte("NAME=api\nPORT=8080\nDEBUG=true\n"), &cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Name != "api" || cfg.Port != 8080 || !cfg.Debug {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
 }
 
 func TestUnmarshal_BasicTypes(t *testing.T) {
