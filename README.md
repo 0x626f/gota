@@ -275,17 +275,18 @@ delay = workers.NextBackoff(delay, time.Minute, 2)
 ### `cache` — in-memory caches
 
 `Primary` (map with optional TTL), `LRUCache` and `LFUCache` implement
-`cache.Cache`. `Bounded` wraps LRU or LFU so that every `Set` keeps the
-capacity (LFU alone evicts only on `Flush`); `ClaimLRU` grants a key to one
-claimant until it is released or evicted.
+`cache.Cache`. `Bounded` wraps LRU or LFU so that every `Set` and `Claim`
+keeps the capacity (LFU alone evicts only on `Flush`). `Claim` stores a key
+only while it is absent, atomically, so each key goes to one claimant until it
+is deleted, evicted or expired.
 
 ```go
 tokens := cache.NewBoundedLFU[string, Token](4096)
 tokens.Set(address, token)
 
-claims := cache.NewClaimLRU(1024)
-if claims.Claim(poolAddress) {
-    defer claims.Release(poolAddress)
+claims := cache.NewLRUCache[string, struct{}](1024)
+if claims.Claim(poolAddress, struct{}{}) {
+    defer claims.Delete(poolAddress)
     load(poolAddress)
 }
 ```

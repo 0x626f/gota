@@ -53,6 +53,23 @@ func (cache *LRUCache[K, D]) Set(key K, item D, _ ...time.Duration) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
+	cache.setLocked(key, item)
+}
+
+// Claim stores an item as the most recently used only when the key is absent;
+// at capacity the least recently used item is evicted, which releases its claim.
+func (cache *LRUCache[K, D]) Claim(key K, item D, _ ...time.Duration) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if _, exists := cache.data[key]; exists {
+		return false
+	}
+	cache.setLocked(key, item)
+	return true
+}
+
+func (cache *LRUCache[K, D]) setLocked(key K, item D) {
 	if node, exists := cache.data[key]; exists {
 		node.Data.Second = item
 		cache.recent.MoveToFront(node)

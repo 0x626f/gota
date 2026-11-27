@@ -23,6 +23,22 @@ func (cache *Primary[K, D]) Set(key K, data D, ttl ...time.Duration) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
+	cache.setLocked(key, data, ttl...)
+}
+
+// Claim stores a value only when the key is absent or expired.
+func (cache *Primary[K, D]) Claim(key K, data D, ttl ...time.Duration) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if item, exists := cache.data[key]; exists && !cache.expiredLocked(item) {
+		return false
+	}
+	cache.setLocked(key, data, ttl...)
+	return true
+}
+
+func (cache *Primary[K, D]) setLocked(key K, data D, ttl ...time.Duration) {
 	item := &Pair[D, time.Duration]{First: data}
 	if len(ttl) > 0 && ttl[0] > 0 {
 		item.Second = time.Duration(time.Now().Add(ttl[0]).UnixNano())

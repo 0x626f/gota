@@ -1,9 +1,8 @@
 package cache
 
 // Bounded is a concurrency-safe cache that never holds more than its capacity.
-// It locks per call, so callers need no mutex unless a compound
-// read-modify-write must be atomic (see ClaimLRU). Unlike LFUCache alone,
-// Bounded enforces the capacity on every Set.
+// It locks per call; Claim is the atomic set-if-absent. Unlike LFUCache alone,
+// Bounded enforces the capacity on every Set and Claim.
 type Bounded[K comparable, V any] struct {
 	entries Cache[V, K]
 	// evictOnSet is set for LFU, whose Set never evicts.
@@ -28,6 +27,17 @@ func (bounded *Bounded[K, V]) Set(key K, value V) {
 	if bounded.evictOnSet {
 		bounded.entries.Flush()
 	}
+}
+
+// Claim stores value only when key is absent and reports whether it did; see
+// Cache.Claim. Delete releases the claim. With LFU at capacity, the new claim
+// (frequency 1) may be the entry evicted at once; use LRU for claim sets.
+func (bounded *Bounded[K, V]) Claim(key K, value V) bool {
+	claimed := bounded.entries.Claim(key, value)
+	if claimed && bounded.evictOnSet {
+		bounded.entries.Flush()
+	}
+	return claimed
 }
 
 func (bounded *Bounded[K, V]) Delete(key K) { bounded.entries.Delete(key) }

@@ -111,6 +111,23 @@ func (cache *LFUCache[K, D]) Set(key K, item D, _ ...time.Duration) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
+	cache.setLocked(key, item)
+}
+
+// Claim stores a new item with a frequency of 1 only when the key is absent.
+// Like Set, it does not evict; Flush does.
+func (cache *LFUCache[K, D]) Claim(key K, item D, _ ...time.Duration) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if _, exists := cache.spot[key]; exists {
+		return false
+	}
+	cache.setLocked(key, item)
+	return true
+}
+
+func (cache *LFUCache[K, D]) setLocked(key K, item D) {
 	if node, exists := cache.spot[key]; exists {
 		node.Data.Second[key] = item
 		return
