@@ -219,6 +219,30 @@ pool.Close()
 pool.Wait()
 ```
 
+`Enqueue`, `Queue` and `Consume` block while the queue is full. `Push` never
+blocks: a payload that does not fit waits in an unbounded backlog, payloads
+start in push order, and `Push` reports `workers.ErrClosed` after `Close` or
+once the pool's context ended. `Close` drains the queue and the backlog;
+cancel the pool's context to drop pending payloads.
+
+`NewTaskPool` runs `func()` tasks (a panic becomes an error for `OnError`).
+`Batch` fans a batch out over a task pool, waits for every task and returns
+each task's error by index; a nil pool runs the batch sequentially.
+
+```go
+tasks := workers.NewTaskPool(ctx, 8)
+defer tasks.Close()
+
+_ = tasks.Push(func() { refresh() }) // never blocks
+
+results := make([]Result, len(items))
+failures := workers.Batch(ctx, tasks, len(items), func(ctx context.Context, index int) error {
+    var err error
+    results[index], err = load(ctx, items[index])
+    return err
+})
+```
+
 Utility functions:
 
 ```go
@@ -244,32 +268,6 @@ workers.Sleep(ctx, 5*time.Second)
 
 // Grow a reconnect delay exponentially, capped at a maximum.
 delay = workers.NextBackoff(delay, time.Minute, 2)
-```
-
----
-
-### `parallel` — batches of independent tasks
-
-`parallel.Pool` is a fixed set of workers. `parallel.Run` fans a batch out over
-them, waits for every task and returns each task's error by index; a panic
-becomes that task's error and a nil pool runs the batch sequentially. A
-`parallel.DynamicPool` never blocks the caller: tasks that do not fit the
-queue wait in an unbounded backlog and start in push order.
-
-```go
-pool := parallel.New(ctx, 8)
-defer pool.Close()
-
-results := make([]Result, len(items))
-failures := parallel.Run(ctx, pool, len(items), func(ctx context.Context, index int) error {
-    var err error
-    results[index], err = load(ctx, items[index])
-    return err
-})
-
-dynamic := parallel.NewDynamic(ctx, 4)
-defer dynamic.Close()
-_ = dynamic.Push(func() { refresh() }) // parallel.ErrClosed after Close
 ```
 
 ---

@@ -1,4 +1,4 @@
-package parallel
+package workers
 
 import (
 	"context"
@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-func TestDynamicPoolPushNeverBlocksAndKeepsOrder(t *testing.T) {
-	pool := NewDynamic(context.Background(), 1)
+func TestPushNeverBlocksAndKeepsOrder(t *testing.T) {
+	pool := NewTaskPool(context.Background(), 1)
 	defer pool.Close()
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -66,9 +66,12 @@ func TestDynamicPoolPushNeverBlocksAndKeepsOrder(t *testing.T) {
 	}
 }
 
-func TestDynamicPoolRunsConcurrentlyAndSurvivesPanics(t *testing.T) {
-	pool := NewDynamic(context.Background(), 4)
+func TestPushRunsConcurrentlyAndSurvivesPanics(t *testing.T) {
+	pool := NewTaskPool(context.Background(), 4)
 	defer pool.Close()
+	var reported sync.WaitGroup
+	reported.Add(1)
+	pool.OnError(func(error) { reported.Done() })
 	var done sync.WaitGroup
 	started := make(chan struct{}, 4)
 	release := make(chan struct{})
@@ -92,17 +95,52 @@ func TestDynamicPoolRunsConcurrentlyAndSurvivesPanics(t *testing.T) {
 	_ = pool.Push(func() { defer done.Done(); panic("task failure") })
 	_ = pool.Push(func() { done.Done() })
 	waitGroup(t, &done)
+	waitGroup(t, &reported)
 }
 
-func TestDynamicPoolRejectsAfterClose(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	pool := NewDynamic(ctx, 1)
-	cancel()
-	pool.Close()
+func TestCloseDrainsTheBacklog(t *testing.T) {
+	pool := NewTaskPool(context.Background(), 1)
+	release := make(chan struct{})
+	var ran sync.WaitGroup
+	ran.Add(1)
+	_ = pool.Push(func() { defer ran.Done(); <-release })
+	for range 10 {
+		ran.Add(1)
+		_ = pool.Push(func() { ran.Done() })
+	}
+	closed := make(chan struct{})
+	go func() { pool.Close(); close(closed) }()
+	close(release)
+	waitGroup(t, &ran)
+	<-closed
+	pool.Wait()
 	if err := pool.Push(func() {}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Push after Close = %v, want ErrClosed", err)
 	}
+}
+
+func TestPushRejectsAfterTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	pool := NewTaskPool(ctx, 1)
+	release := make(chan struct{})
+	defer close(release)
+	_ = pool.Push(func() { <-release })
+	for range 5 {
+		_ = pool.Push(func() {})
+	}
+	cancel()
+	if err := pool.Push(func() {}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Push after cancel = %v, want ErrClosed", err)
+	}
 	pool.Close()
+	pool.Close()
+	deadline := time.Now().Add(time.Second)
+	for pool.Backlog() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("backlog %d kept after the context ended", pool.Backlog())
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func waitGroup(t *testing.T, group *sync.WaitGroup) {

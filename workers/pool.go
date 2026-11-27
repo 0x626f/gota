@@ -2,9 +2,14 @@ package workers
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 )
+
+// ErrClosed reports a payload pushed to a pool that is closed or whose
+// context ended; the payload is never processed.
+var ErrClosed = errors.New("workers: pool is closed")
 
 // IPool is the interface implemented by worker pools.
 type IPool[T any] interface {
@@ -12,6 +17,8 @@ type IPool[T any] interface {
 	Queue() chan<- T
 	Consume(<-chan T)
 	Enqueue(T)
+	Push(T) error
+	Backlog() int
 	Close()
 	Wait()
 	WorkerCount() int
@@ -21,6 +28,12 @@ type IPool[T any] interface {
 }
 
 // Pool processes typed queue items from a channel with a fixed number of workers.
+//
+// Enqueue, Queue and Consume block while the queue is full. Push never blocks:
+// a payload that does not fit waits in an unbounded backlog that the pool feeds
+// to the queue, oldest first, so pushed payloads start in push order. Close
+// stops Push, then the queue and the backlog drain; cancel the pool's context
+// to drop pending payloads instead.
 type Pool[T any] struct {
 	ctx        context.Context
 	callback   ArgTask[T]
@@ -32,6 +45,19 @@ type Pool[T any] struct {
 	runOnce    sync.Once
 	closeOnce  sync.Once
 	wg         sync.WaitGroup
+
+	mu sync.Mutex
+	// closed refuses Push and Batch sends; the queue closes once senders and
+	// the backlog are done.
+	closed  bool
+	backlog []T
+	// waiting counts backlog payloads plus the one being handed to the queue;
+	// a pushed payload bypasses the backlog only when it is zero.
+	waiting  int
+	managed  bool
+	signal   chan struct{}
+	managing chan struct{}
+	senders  sync.WaitGroup
 }
 
 // PoolParams contains configuration for a Pool.
@@ -67,6 +93,8 @@ func NewPool[T any](ctx context.Context, params PoolParams[T]) *Pool[T] {
 		queue:     make(chan T, params.QueueSize),
 		workers:   params.Workers,
 		queueSize: params.QueueSize,
+		signal:    make(chan struct{}, 1),
+		managing:  make(chan struct{}),
 	}
 }
 
@@ -141,10 +169,128 @@ func (pool *Pool[T]) Enqueue(payload T) {
 	pool.queue <- payload
 }
 
-// Close closes the pool queue channel. Workers exit after queued items are
-// processed or when ctx is cancelled.
+// Push queues payload without blocking. When the queue is full, or earlier
+// pushed payloads still wait, it joins the backlog. It reports ErrClosed after
+// Close or once the pool's context ended; the payload is then never processed.
+func (pool *Pool[T]) Push(payload T) error {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if pool.closed || pool.ctx.Err() != nil {
+		return ErrClosed
+	}
+	if pool.waiting == 0 {
+		select {
+		case pool.queue <- payload:
+			return nil
+		default:
+		}
+	}
+	pool.backlog = append(pool.backlog, payload)
+	pool.waiting++
+	if !pool.managed {
+		pool.managed = true
+		go pool.manage()
+	}
+	select {
+	case pool.signal <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// Backlog is the number of pushed payloads not yet handed to the queue.
+func (pool *Pool[T]) Backlog() int {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	return pool.waiting
+}
+
+// manage moves backlog payloads to the queue, oldest first, blocking only
+// itself while the queue is full. After Close it drains the backlog and exits;
+// when the pool's context ends it drops the backlog.
+func (pool *Pool[T]) manage() {
+	defer close(pool.managing)
+	for {
+		pool.mu.Lock()
+		if len(pool.backlog) == 0 {
+			closed := pool.closed
+			pool.mu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case <-pool.ctx.Done():
+				pool.drop()
+				return
+			case <-pool.signal:
+			}
+			continue
+		}
+		payload := pool.backlog[0]
+		var zero T
+		pool.backlog[0] = zero
+		pool.backlog = pool.backlog[1:]
+		pool.mu.Unlock()
+		select {
+		case pool.queue <- payload:
+		case <-pool.ctx.Done():
+			pool.drop()
+			return
+		}
+		pool.mu.Lock()
+		pool.waiting--
+		pool.mu.Unlock()
+	}
+}
+
+func (pool *Pool[T]) drop() {
+	pool.mu.Lock()
+	pool.backlog, pool.waiting = nil, 0
+	pool.mu.Unlock()
+}
+
+// send queues payload, blocking while the queue is full, unless the pool is
+// closed (ErrClosed) or ctx or the pool's context ends.
+func (pool *Pool[T]) send(ctx context.Context, payload T) error {
+	pool.mu.Lock()
+	if pool.closed {
+		pool.mu.Unlock()
+		return ErrClosed
+	}
+	pool.senders.Add(1)
+	pool.mu.Unlock()
+	defer pool.senders.Done()
+	select {
+	case pool.queue <- payload:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-pool.ctx.Done():
+		return ErrClosed
+	}
+}
+
+// Close stops Push, waits until the backlog and Batch sends in progress have
+// reached the queue (workers must be running, or the pool's context ended),
+// then closes the queue. Workers exit after queued items are processed or when
+// ctx is cancelled; Wait waits for them. Enqueue, Queue and Consume must not
+// send after Close.
 func (pool *Pool[T]) Close() {
 	pool.closeOnce.Do(func() {
+		pool.mu.Lock()
+		pool.closed = true
+		managed := pool.managed
+		pool.mu.Unlock()
+		if managed {
+			select {
+			case pool.signal <- struct{}{}:
+			default:
+			}
+		}
+		pool.senders.Wait()
+		if managed {
+			<-pool.managing
+		}
 		close(pool.queue)
 	})
 }
