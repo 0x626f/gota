@@ -241,6 +241,46 @@ duration, err := workers.DoWithStopwatch(func() error {
 
 // Sleep that is interrupted early when ctx is cancelled.
 workers.Sleep(ctx, 5*time.Second)
+
+// Grow a reconnect delay exponentially, capped at a maximum.
+delay = workers.NextBackoff(delay, time.Minute, 2)
+```
+
+---
+
+### `parallel` — batches of independent tasks
+
+`parallel.Pool` is a fixed set of workers. `parallel.Run` fans a batch out over
+them, waits for every task and returns each task's error by index; a panic
+becomes that task's error and a nil pool runs the batch sequentially. A
+`parallel.DynamicPool` never blocks the caller: tasks that do not fit the
+queue wait in an unbounded backlog and start in push order.
+
+```go
+pool := parallel.New(ctx, 8)
+defer pool.Close()
+
+results := make([]Result, len(items))
+failures := parallel.Run(ctx, pool, len(items), func(ctx context.Context, index int) error {
+    var err error
+    results[index], err = load(ctx, items[index])
+    return err
+})
+
+dynamic := parallel.NewDynamic(ctx, 4)
+defer dynamic.Close()
+_ = dynamic.Push(func() { refresh() }) // parallel.ErrClosed after Close
+```
+
+---
+
+### `clone` / `secret` — ownership and key-material helpers
+
+```go
+copied := clone.Pointer(&settings) // shallow copy; nil stays nil
+
+secret.Int(scalar)    // overwrite a big.Int's backing words, then zero it
+secret.ECDSA(private) // wipe an ECDSA private scalar
 ```
 
 ---
