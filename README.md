@@ -294,6 +294,28 @@ if claims.Claim(poolAddress) {
 
 ---
 
+### `scheduler` — durable deadline dispatch
+
+An `Engine` keeps a bounded heap of the nearest deadlines a `Source` returns,
+claims due work up to the free `Capacity` and runs each claim through a
+`Dispatcher`. The source (for example a database table with fenced leases) is
+the authority: every claim is rechecked there. `Wake` is a coalesced hint after
+a commit; periodic reconciliation covers a lost one.
+
+```go
+slots, _ := scheduler.NewSlots(4)
+engine, err := scheduler.New(scheduler.Config{
+    MaximumBatch: 16, MaximumCache: 128, LookAhead: time.Minute,
+    ReconcileInterval: 100 * time.Millisecond, DatabaseTimeout: 2 * time.Second,
+    LeaseDuration: 30 * time.Second, RenewInterval: 5 * time.Second,
+}, source, dispatcher, slots, scheduler.WallClock{}, nil)
+_ = engine.Start(ctx)
+defer engine.Stop(context.Background())
+engine.Wake()
+```
+
+---
+
 ### `clone` / `secret` — ownership and key-material helpers
 
 ```go
