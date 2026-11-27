@@ -2,8 +2,10 @@
 //
 // Primary is a map-backed cache with optional per-item TTL. LRUCache evicts
 // the least recently used item when capacity is exceeded. LFUCache evicts
-// least frequently used items when Flush is called. Aggregator combines a cache
-// with duplicate in-flight call suppression for string-keyed loads.
+// least frequently used items when Flush is called. Bounded wraps either one so
+// that every Set enforces the capacity, and ClaimLRU grants each key to one
+// claimant at a time. Aggregator combines a cache with duplicate in-flight call
+// suppression for string-keyed loads.
 package cache
 
 import "time"

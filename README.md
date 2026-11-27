@@ -274,6 +274,26 @@ _ = dynamic.Push(func() { refresh() }) // parallel.ErrClosed after Close
 
 ---
 
+### `cache` — in-memory caches
+
+`Primary` (map with optional TTL), `LRUCache` and `LFUCache` implement
+`cache.Cache`. `Bounded` wraps LRU or LFU so that every `Set` keeps the
+capacity (LFU alone evicts only on `Flush`); `ClaimLRU` grants a key to one
+claimant until it is released or evicted.
+
+```go
+tokens := cache.NewBoundedLFU[string, Token](4096)
+tokens.Set(address, token)
+
+claims := cache.NewClaimLRU(1024)
+if claims.Claim(poolAddress) {
+    defer claims.Release(poolAddress)
+    load(poolAddress)
+}
+```
+
+---
+
 ### `clone` / `secret` — ownership and key-material helpers
 
 ```go
