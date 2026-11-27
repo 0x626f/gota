@@ -1,13 +1,13 @@
-package clone
+package utils
 
 import "testing"
 
-func TestPointerCopiesAndKeepsNil(t *testing.T) {
-	if Pointer[int](nil) != nil {
+func TestCopyFromPointerCopiesAndKeepsNil(t *testing.T) {
+	if CopyFromPointer[int](nil) != nil {
 		t.Fatal("nil not preserved")
 	}
 	value := 7
-	copied := Pointer(&value)
+	copied := CopyFromPointer(&value)
 	if copied == &value || *copied != 7 {
 		t.Fatal("pointer not copied")
 	}

@@ -316,13 +316,10 @@ engine.Wake()
 
 ---
 
-### `clone` / `secret` — ownership and key-material helpers
+### `utils` — small generic helpers
 
 ```go
-copied := clone.Pointer(&settings) // shallow copy; nil stays nil
-
-secret.Int(scalar)    // overwrite a big.Int's backing words, then zero it
-secret.ECDSA(private) // wipe an ECDSA private scalar
+copied := utils.CopyFromPointer(&settings) // shallow copy; nil stays nil
 ```
 
 ---
