@@ -760,3 +760,79 @@ debug: true
     return tr.Transform(input, transformer.FormatYAML, transformer.FormatJSON)
 }
 ```
+
+## Package Layout
+
+```text
+github.com/0x626f/gota
+├── bitflag/
+│   └── bitflag.flag.go  # BitFlag
+├── cache/
+│   ├── cache.aggregator.go  # RecoveryHandler, Aggregator, NewAggregator
+│   ├── cache.bounded.go  # Bounded, NewBoundedLFU, NewBoundedLRU
+│   ├── cache.lfu.go  # LFUCache, NewLFUCache
+│   ├── cache.lru.go  # LRUCache, NewLRUCache
+│   ├── cache.pair.go  # Pair
+│   ├── cache.primary.go  # Primary, NewPrimary
+│   └── cache.types.go  # Cache, InMemory
+├── collections/
+│   ├── array/
+│   │   ├── array.base.go  # Base, Array, New, Wrap, …
+│   │   └── array.ordering.go  # Base sorting, binary search, Min and Max methods
+│   ├── graph/
+│   │   ├── graph.adjacency.matrix.go  # AdjacencyMatrix, NewAdjacencyMatrix
+│   │   ├── graph.bit.matrix.go  # BitMatrix, NewBitMatrix
+│   │   ├── graph.csr.go  # CSR, NewCSR
+│   │   ├── graph.graph.go  # IGraph, NewGraph, Graph
+│   │   ├── graph.slices.go  # sorted-slice and growth helpers
+│   │   ├── graph.topology.go  # TopologyKey, NewTopology, ITopology, TopologyParams
+│   │   ├── graph.traversal.go  # ITopologyTraversal, BlankTopologyTraversal, DFS, BFS, …
+│   │   ├── graph.types.go  # IVertex, Weight, IWeightedEdge, Feature, …
+│   │   └── graph.union.find.go  # union-find and cycle detection
+│   ├── linkedlist/
+│   │   └── linkedlist.list.go  # Base, LinkedList, LinkedNode, NewLinkedList
+│   ├── set/
+│   │   ├── set.hash.go  # Set, New, NewPrimitiveSet, WrapPrimitives, …
+│   │   └── set.types.go  # Keyable, KeyableWrapper, WrapPrimitive
+│   ├── collections.indexer.go  # Indexer, NewIndexer
+│   ├── collections.types.go  # Collection, Functor, Receiver, IndexedReceiver, …
+│   └── collections.zero.go  # Zero
+├── env/
+│   ├── env.codec.go  # Marshall, Unmarshal
+│   └── env.variables.go  # GetEnv, SetEnv, Load
+├── event/
+│   ├── event.bus.go  # Bus, BusParams, NewBus
+│   ├── event.errors.go  # ErrBusClosed, ErrBusFull, ErrorCause, ExecutionError
+│   ├── event.stream.go  # Stream, StreamParams, NewStream
+│   └── event.types.go  # ID, Event, Handler, Hook, …
+├── json/
+│   └── json.codec.go  # Marshall, Unmarshal
+├── scheduler/
+│   ├── scheduler.engine.go  # Engine, New
+│   └── scheduler.types.go  # ErrConfiguration, ErrFence, ErrState, Config, …
+├── toml/
+│   └── toml.codec.go  # Marshall, Unmarshal
+├── transformer/
+│   ├── transformer.condition.go  # Regex, IsEmail, IsEthAddress, IsSolanaAddress, …
+│   ├── transformer.encoding.go  # Convert, Decode, Encode
+│   ├── transformer.payload.go  # Payload accessors and mutators
+│   ├── transformer.pipeline.go  # New, Apply, Validate
+│   ├── transformer.transformation.go  # Map, Set, Rename, Delete
+│   └── transformer.types.go  # Format, Transformation, Payload, Condition, …
+├── utils/
+│   └── utils.copy.go  # CopyFromPointer
+├── workers/
+│   ├── workers.backoff.go  # NextBackoff
+│   ├── workers.batch.go  # NewTaskPool, Batch
+│   ├── workers.pool.go  # ErrClosed, IPool, Pool, PoolParams, …
+│   ├── workers.retry.go  # DoWithRetries, DoWithDelays, Sleep, DoWithStopwatch
+│   ├── workers.types.go  # Runner, ArgTask, Task, Producer, …
+│   └── workers.worker.go  # IWorker, Worker, NewWorker, NewWorkerOnTicker, …
+├── yaml/
+│   └── yaml.codec.go  # Marshall, Unmarshal
+└── gota.slices.go  # AsArray, Keys, Values, Transform, …
+```
+
+Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
+`*.fixtures_test.go`; suites that need live infrastructure use `*.integration_test.go`
+and skip without their environment variables. Agents follow [AGENTS.md](AGENTS.md).
