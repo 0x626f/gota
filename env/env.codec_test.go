@@ -599,8 +599,10 @@ func TestUnmarshal_MultipleErrors(t *testing.T) {
 		t.Fatal("expected errors, got nil")
 	}
 
-	var joinedErr interface{ Unwrap() []error }
-	if !errors.As(err, &joinedErr) {
+	if _, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); !ok {
 		t.Errorf("expected joined errors, got: %v", err)
 	}
 }

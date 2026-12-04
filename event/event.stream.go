@@ -74,7 +74,7 @@ func (stream *Stream[T]) Bind(source <-chan T) {
 
 	stream.source = source
 	stream.bound = true
-	stream.ctx, stream.cancel = context.WithCancel(context.Background())
+	stream.ctx, stream.cancel = context.WithCancel(context.Background()) // #nosec G118 -- Close calls stream.cancel.
 
 	go func() {
 		for {

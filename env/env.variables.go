@@ -24,7 +24,7 @@ func SetEnv(name, value string) error {
 
 func Load(files ...string) error {
 	for _, filename := range files {
-		file, err := os.Open(filename)
+		file, err := os.Open(filename) // #nosec G304 -- the caller names its own env files.
 
 		if err != nil {
 			return err

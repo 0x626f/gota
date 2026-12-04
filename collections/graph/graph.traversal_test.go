@@ -80,9 +80,9 @@ func (recording *recorder[Key]) visitedDestinations() []Key {
 	return out
 }
 func (recording *recorder[Key]) lastCostTo(to Key) (float64, bool) {
-	for i := len(recording.relaxes) - 1; i >= 0; i-- {
-		if recording.relaxes[i].to == to {
-			return recording.relaxes[i].cost, true
+	for _, relax := range slices.Backward(recording.relaxes) {
+		if relax.to == to {
+			return relax.cost, true
 		}
 	}
 	return 0, false
